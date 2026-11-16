@@ -233,6 +233,33 @@ def test_drafts_service_refuses_mailapp(monkeypatch):
 
 # --- commands -------------------------------------------------------------------
 
+@pytest.fixture
+def send_drafts(cli_stub, monkeypatch) -> list:
+    """`email send --draft` with write access; records the drafted messages."""
+    made: list = []
+    monkeypatch.setattr(ec, "require_gmail_write", lambda name: None)
+    monkeypatch.setattr(ec, "gmail_draft", lambda svc, msg, thread_id=None: made.append(msg) or "d-1")
+    return made
+
+
+def test_send_draft_saves_a_draft(send_drafts):
+    run("send", "a@y.test", "--subject", "Factures", "--body", "Bonjour", "--draft")
+    assert [m["Subject"] for m in send_drafts] == ["Factures"]
+
+
+def test_send_draft_prints_draft_id(send_drafts):
+    assert "draft: d-1" in run("send", "a@y.test", "--subject", "S", "--body", "b", "--draft").stdout
+
+
+def test_send_draft_and_yes_are_exclusive(send_drafts):
+    assert "exclusive" in CliRunner().invoke(ec.cli, ["send", "a@y.test", "--subject", "S", "--body", "b", "--draft", "--yes", "--backend", "gmail"]).output
+
+
+def test_send_draft_refuses_mailapp(cli_stub, monkeypatch):
+    monkeypatch.setattr(ec, "resolve_backend", lambda *a, **k: "mailapp")
+    assert "gmail backend" in CliRunner().invoke(ec.cli, ["send", "a@y.test", "--subject", "S", "--body", "b", "--draft"]).output
+
+
 def test_drafts_json_lists_draft_ids(cli_stub):
     assert [r["draft_id"] for r in json.loads(run("drafts", "--json").stdout)] == ["r-1"]
 

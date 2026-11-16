@@ -1189,7 +1189,7 @@ def resolve_body(body: str | None, file_: pathlib.Path | None) -> str:
 file_option = click.option("--file", "file_", default=None, type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path), help="read the body from a Markdown draft file and reflow its hard-wrapped paragraphs into email-normal single lines (mutually exclusive with --body)")
 
 
-@cli.command(epilog="\b\nExamples:\n  email send alice@example.com --subject \"Hello\" --body \"Hi Alice\" -a default\n  email send alice@example.com --subject \"Quote\" --file draft.md --attach quote.pdf -a default --yes")
+@cli.command(epilog="\b\nExamples:\n  email send alice@example.com --subject \"Hello\" --body \"Hi Alice\" -a default\n  email send alice@example.com --subject \"Quote\" --file draft.md --attach quote.pdf -a default --yes\n  email send alice@example.com --subject \"Quote\" --file draft.md --attach quote.pdf -a default --draft")
 @click.argument("to")
 @click.option("--subject", required=True)
 @click.option("--body", default=None, help="text body; reads stdin when omitted")
@@ -1197,17 +1197,26 @@ file_option = click.option("--file", "file_", default=None, type=click.Path(exis
 @click.option("--cc", default=None)
 @click.option("--attach", multiple=True, type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path))
 @click.option("--yes", is_flag=True, help="actually send; without it the message is only shown")
+@click.option("--draft", is_flag=True, help="Gmail only: save it as a new draft instead of sending it")
 @account_option
 @backend_option
-def send(to: str, subject: str, body: str | None, file_: pathlib.Path | None, cc: str | None, attach: tuple[pathlib.Path, ...], yes: bool, account: str | None, backend: str) -> None:
-    """Send a plain-text email from an account. Dry run unless --yes."""
+def send(to: str, subject: str, body: str | None, file_: pathlib.Path | None, cc: str | None, attach: tuple[pathlib.Path, ...], yes: bool, draft: bool, account: str | None, backend: str) -> None:
+    """Send a plain-text email from an account. Dry run unless --yes or --draft."""
     name, acc = account_config(account)
     backend = resolve_backend(backend, name, acc)
+    if draft and backend != "gmail":
+        raise click.ClickException("--draft needs the gmail backend: Mail.app exposes no scriptable draft store")
+    if draft and yes:
+        raise click.ClickException("--draft and --yes are exclusive: a draft is never sent")
     if backend == "gmail":
         require_gmail_write(name)
     text = resolve_body(body, file_)
     sender = acc.get("address") or ""
-    click.echo(f"[{'SEND' if yes else 'dry run'}] via {backend} as {sender}\n  to: {to}\n  cc: {cc or '-'}\n  subject: {subject}\n  attachments: {', '.join(p.name for p in attach) or '-'}\n\n{text}", err=not yes)
+    mode = "DRAFT" if draft else "SEND" if yes else "dry run"
+    click.echo(f"[{mode}] via {backend} as {sender}\n  to: {to}\n  cc: {cc or '-'}\n  subject: {subject}\n  attachments: {', '.join(p.name for p in attach) or '-'}\n\n{text}", err=not (yes or draft))
+    if draft:
+        click.echo(f"draft: {gmail_draft(gmail_service(name), build_message(sender, to, subject, text, cc, list(attach)))}")
+        return
     if not yes:
         return
     if backend == "gmail":
