@@ -1,6 +1,6 @@
 ---
 name: email-cli
-description: Read, search and send the user's email from the terminal via the bundled `email` command, the same commands on every machine. Two backends behind one CLI - the Gmail API with a per-account OAuth token (works from any machine, fast search with Gmail query syntax) and macOS Mail.app over JavaScript for Automation (for the non-Google accounts Gmail cannot serve, e.g. iCloud; macOS only; launches Mail). Accounts are names mapped in ~/.config/email-cli/config.json (e.g. `default`, `work`, `icloud`); `--backend auto` picks Gmail when a token exists, else Mail.app, and never falls back from Gmail to Mail.app. Commands - `email accounts`, `email mailboxes`, `email list <mailbox>`, `email search "<query>"`, `email read <id>`, `email attachments <id> --out DIR`, `email send <to> --subject ... --yes` (`--draft` saves a new Gmail draft instead), `email reply <id> --yes` (threaded reply; `--draft` saves it as a Gmail draft in the thread instead), and Gmail drafts - `email drafts [-q QUERY]`, `email draft-show <draft_id>`, `email draft-update <draft_id> --file draft.md --yes` (keeps thread and reply headers), `email draft-delete <draft_id>... --yes`. `send`/`reply` take `--file <draft.md>` instead of `--body` to reflow a hard-wrapped Markdown draft into normal email paragraphs. Every read supports --json. Use when the user wants to read, find, or answer email, save an attachment, or a heartbeat needs a mailbox as data.
+description: Read, search and send the user's email from the terminal via the bundled `email` command, the same commands on every machine. Two backends behind one CLI - the Gmail API with a per-account OAuth token (works from any machine, fast search with Gmail query syntax) and macOS Mail.app over JavaScript for Automation (for the non-Google accounts Gmail cannot serve, e.g. iCloud; macOS only; launches Mail). Accounts are names mapped in ~/.config/email-cli/config.json and differ per machine, so run `email accounts` before passing `-a` and never guess a name; `--backend auto` picks Gmail when a token exists, else Mail.app, and never falls back from Gmail to Mail.app. Commands - `email accounts`, `email mailboxes`, `email list <mailbox>`, `email search "<query>"`, `email read <id>`, `email attachments <id> --out DIR`, `email send <to> --subject ... --yes` (`--draft` saves a new Gmail draft instead), `email reply <id> --yes` (threaded reply; `--draft` saves it as a Gmail draft in the thread instead), and Gmail drafts - `email drafts [-q QUERY]`, `email draft-show <draft_id>`, `email draft-update <draft_id> --file draft.md --yes` (keeps thread and reply headers), `email draft-delete <draft_id>... --yes`. `send`/`reply` take `--file <draft.md>` instead of `--body` to reflow a hard-wrapped Markdown draft into normal email paragraphs. Every read supports --json. Use when the user wants to read, find, or answer email, save an attachment, or a heartbeat needs a mailbox as data.
 ---
 
 # email-cli
@@ -74,7 +74,7 @@ draft ids (`r-...`), not message ids.
 email accounts                                        # names, addresses, which backend each gets here
 email mailboxes -a default                            # Gmail labels, or Mail.app mailboxes (recursive, with counts)
 email list "Projects/House" -a default --since 2026-04-01 --limit 20
-email list sent -a work --since 2026-10-01            # the account's own sent folder, whatever its locale name
+email list sent -a <account> --since 2026-10-01       # the account's own sent folder, whatever its locale name
 email search "from:alice newer_than:90d" -a default   # Gmail query syntax
 email search "invoice" -a default --since 2026-01-01  # Gmail full-text search
 email search "invoice" -a icloud --mailbox INBOX --in body --since 2026-09-01   # Mail.app-only account
@@ -110,8 +110,8 @@ email attachments "$id" -a default --out ~/Downloads/quotes
 # Answer a thread from a Markdown draft, reviewed in Gmail before it leaves
 email reply "$id" --file draft.md -a default --draft
 
-# What did I send from the work account this week?
-email list sent -a work --since 2026-10-20
+# What did I send from one account this week? (name from `email accounts`)
+email list sent -a <account> --since 2026-10-20
 ```
 
 ## Gotchas
