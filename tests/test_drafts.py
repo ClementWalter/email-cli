@@ -12,7 +12,7 @@
 # [tool.uv]
 # exclude-newer = "2026-10-27T00:00:00Z"
 # ///
-"""Gmail draft management (drafts, draft-show, draft-update, draft-delete) against a stubbed Gmail service.
+"""Gmail draft management (drafts, draft-show, draft-update, draft-delete, draft-send) against a stubbed Gmail service.
 
 Run: uv run --script tests/test_drafts.py
 """
@@ -58,6 +58,7 @@ class StubGmail:
         self.list_params: dict = {}
         self.updates: list[dict] = []
         self.deleted: list[str] = []
+        self.sent: list[str] = []
 
     # svc.users() -> self, then .drafts() / .messages() -> self as well
     def users(self):
@@ -88,6 +89,10 @@ class DraftsResource:
     def delete(self, userId, id):
         self.stub.deleted.append(id)
         return Call("")
+
+    def send(self, userId, body):
+        self.stub.sent.append(body["id"])
+        return Call({"id": f"sent-{body['id']}", "threadId": "t1"})
 
 
 class MessagesResource:
@@ -366,6 +371,45 @@ def test_draft_delete_yes_deletes_every_id(cli_stub):
     cli_stub.drafts_store["r-2"] = draft_resource("r-2", "m2")
     run("draft-delete", "r-1", "r-2", "--yes")
     assert cli_stub.deleted == ["r-1", "r-2"]
+
+
+def test_gmail_draft_send_returns_message_id(stub):
+    assert ec.gmail_draft_send(stub, "r-1") == "sent-r-1"
+
+
+@pytest.fixture
+def writable(cli_stub, monkeypatch) -> StubGmail:
+    monkeypatch.setattr(ec, "require_gmail_write", lambda name: None)
+    return cli_stub
+
+
+def test_draft_send_dry_run_does_not_send(writable):
+    run("draft-send", "r-1")
+    assert writable.sent == []
+
+
+def test_draft_send_dry_run_shows_recipients(writable):
+    assert "cc: bob@y.org" in run("draft-send", "r-1").output
+
+
+def test_draft_send_yes_sends_every_id(writable):
+    writable.drafts_store["r-2"] = draft_resource("r-2", "m2")
+    run("draft-send", "r-1", "r-2", "--yes")
+    assert writable.sent == ["r-1", "r-2"]
+
+
+def test_draft_send_yes_prints_sent_id(writable):
+    assert "sent: sent-r-1" in run("draft-send", "r-1", "--yes").stdout
+
+
+def test_draft_send_unknown_id_sends_nothing(writable):
+    CliRunner().invoke(ec.cli, ["draft-send", "r-1", "r-missing", "--yes", "--backend", "gmail"])
+    assert writable.sent == []
+
+
+def test_draft_send_refuses_mailapp(cli_stub, monkeypatch):
+    monkeypatch.setattr(ec, "resolve_backend", lambda *a, **k: "mailapp")
+    assert "gmail backend" in CliRunner().invoke(ec.cli, ["draft-send", "r-1"]).output
 
 
 def test_draft_commands_refuse_mailapp(cli_stub, monkeypatch):

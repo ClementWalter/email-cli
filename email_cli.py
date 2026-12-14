@@ -588,6 +588,11 @@ def gmail_draft_delete(svc, draft_id: str) -> None:
     svc.users().drafts().delete(userId="me", id=draft_id).execute()
 
 
+def gmail_draft_send(svc, draft_id: str) -> str:
+    """Send a draft as stored; Gmail removes it from the drafts and returns the sent message id."""
+    return svc.users().drafts().send(userId="me", body={"id": draft_id}).execute()["id"]
+
+
 # --- mailapp backend (JavaScript for Automation) -------------------------------
 
 # Each account names its sent folder in its own locale; first hit wins, so the
@@ -1393,6 +1398,26 @@ def draft_delete(draft_ids: tuple[str, ...], yes: bool, account: str | None, bac
         if yes:
             gmail_draft_delete(svc, draft_id)
             click.echo(f"deleted: {draft_id}")
+
+
+@cli.command("draft-send", epilog="\b\nExamples:\n  email draft-send r-1234567890 -a default\n  email draft-send r-1234567890 r-0987654321 -a default --yes")
+@click.argument("draft_ids", nargs=-1, required=True)
+@click.option("--yes", is_flag=True, help="actually send; without it the drafts are only shown")
+@account_option
+@backend_option
+def draft_send(draft_ids: tuple[str, ...], yes: bool, account: str | None, backend: str) -> None:
+    """Send Gmail drafts as they are (recipients, thread, attachments). Dry run unless --yes."""
+    name, acc = account_config(account)
+    svc = drafts_service(backend, name, acc)
+    require_gmail_write(name)
+    # Every id is read first, so an unknown id fails before anything leaves.
+    found = [gmail_draft_read(svc, name, draft_id) for draft_id in draft_ids]
+    for d in found:
+        atts = ", ".join(a["filename"] for a in d["attachments"]) or "-"
+        click.echo(f"[{'SEND' if yes else 'dry run'}] draft {d['draft_id']}\n  to: {d['to'] or '-'}\n  cc: {d['cc'] or '-'}\n  bcc: {d['bcc'] or '-'}\n"
+                   f"  subject: {d['subject']}\n  thread: {d['thread_id']}\n  attachments: {atts}\n\n{d['body']}\n", err=not yes)
+        if yes:
+            click.echo(f"sent: {gmail_draft_send(svc, d['draft_id'])}")
 
 
 if __name__ == "__main__":

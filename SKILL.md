@@ -1,6 +1,6 @@
 ---
 name: email-cli
-description: Read, search and send the user's email from the terminal via the bundled `email` command, the same commands on every machine. Two backends behind one CLI - the Gmail API with a per-account OAuth token (works from any machine, fast search with Gmail query syntax) and macOS Mail.app over JavaScript for Automation (for the non-Google accounts Gmail cannot serve, e.g. iCloud; macOS only; launches Mail). Accounts are names mapped in ~/.config/email-cli/config.json and differ per machine, so run `email accounts` before passing `-a` and never guess a name; `--backend auto` picks Gmail when a token exists, else Mail.app, and never falls back from Gmail to Mail.app. Commands - `email accounts`, `email mailboxes`, `email list <mailbox>`, `email search "<query>"`, `email read <id>`, `email attachments <id> --out DIR`, `email send <to> --subject ... --yes` (`--draft` saves a new Gmail draft instead), `email reply <id> --yes` (threaded reply; `--draft` saves it as a Gmail draft in the thread instead), and Gmail drafts - `email drafts [-q QUERY]`, `email draft-show <draft_id>`, `email draft-update <draft_id> --file draft.md --yes` (keeps thread and reply headers), `email draft-delete <draft_id>... --yes`. `send`/`reply` take `--file <draft.md>` instead of `--body` to reflow a hard-wrapped Markdown draft into normal email paragraphs. Every read supports --json. Use when the user wants to read, find, or answer email, save an attachment, or a heartbeat needs a mailbox as data.
+description: Read, search and send the user's email from the terminal via the bundled `email` command, the same commands on every machine. Two backends behind one CLI - the Gmail API with a per-account OAuth token (works from any machine, fast search with Gmail query syntax) and macOS Mail.app over JavaScript for Automation (for the non-Google accounts Gmail cannot serve, e.g. iCloud; macOS only; launches Mail). Accounts are names mapped in ~/.config/email-cli/config.json and differ per machine, so run `email accounts` before passing `-a` and never guess a name; `--backend auto` picks Gmail when a token exists, else Mail.app, and never falls back from Gmail to Mail.app. Commands - `email accounts`, `email mailboxes`, `email list <mailbox>`, `email search "<query>"`, `email read <id>`, `email attachments <id> --out DIR`, `email send <to> --subject ... --yes` (`--draft` saves a new Gmail draft instead), `email reply <id> --yes` (threaded reply; `--draft` saves it as a Gmail draft in the thread instead), and Gmail drafts - `email drafts [-q QUERY]`, `email draft-show <draft_id>`, `email draft-update <draft_id> --file draft.md --yes` (keeps thread and reply headers), `email draft-delete <draft_id>... --yes`, `email draft-send <draft_id>... --yes` (sends drafts as stored, in their thread). `send`/`reply` take `--file <draft.md>` instead of `--body` to reflow a hard-wrapped Markdown draft into normal email paragraphs. Every read supports --json. Use when the user wants to read, find, or answer email, save an attachment, or a heartbeat needs a mailbox as data.
 ---
 
 # email-cli
@@ -27,7 +27,7 @@ in Mail.app. Without that file no account is known and every command stops with
 - **Gmail backend:** `email auth login -a <name>` once, in a browser. It asks
   for an access level (or takes `--access read|write`): `read` grants
   `gmail.readonly` only, so Google refuses any send or draft write and `send`,
-  `reply` and `draft-update`/`draft-delete` stop with a "read-only" error;
+  `reply` and `draft-update`/`draft-delete`/`draft-send` stop with a "read-only" error;
   `write` grants `gmail.modify` and `gmail.compose`. `email accounts` shows each
   token's level. The token is saved under
   `~/.config/email-cli/accounts/<name>/token.json` and reuses gdrive-cli's OAuth
@@ -59,7 +59,7 @@ in Mail.app. Without that file no account is known and every command stops with
 Reads print compact text, one line per message, by default; `--json` gives
 structured records for scripts. Diagnostics and warnings go
 to stderr (`-v` for INFO logs), so `email … --json | jq` always parses. `send`,
-`reply`, `draft-update` and `draft-delete` are dry runs that print what would be
+`reply`, `draft-update`, `draft-delete` and `draft-send` are dry runs that print what would be
 sent unless `--yes`.
 
 Ids: Gmail ids are Gmail's message ids. Mail.app ids are
@@ -94,6 +94,7 @@ email send alice@example.com --subject "Devis" --file draft.md --attach devis.pd
 email draft-update r-1234567890 --file draft.md -a default --keep-attachments --yes   # new body, same thread
 email draft-update r-1234567890 --subject "Re: quote v2" --attach pv.pdf -a default --yes
 email draft-delete r-1234567890 r-0987654321 -a default --yes
+email draft-send r-1234567890 r-0987654321 -a default --yes     # sends drafts as stored, same thread
 email auth login -a default --access read
 ```
 
@@ -129,7 +130,9 @@ not accepted for that backend (Mail.app already sets them from the original).
 
 **Drafts are Gmail only.** `drafts` lists, `draft-show` prints one,
 `draft-update` rewrites one in place, `draft-delete` removes one or more
-permanently (not via Trash). Take draft ids from `email drafts` (or from
+permanently (not via Trash), `draft-send` sends one or more exactly as stored
+(recipients, thread, attachments, HTML) and Gmail then drops them from the
+drafts; every id is read before anything is sent, so an unknown id sends nothing. Take draft ids from `email drafts` (or from
 `email reply --draft`, which prints the id it creates). `draft-update` keeps
 whatever it is not told to change: To/Cc/Subject/From/Bcc, the body (when
 neither `--body` nor `--file` is given; stdin is never read), and the thread,
