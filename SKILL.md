@@ -1,6 +1,6 @@
 ---
 name: email-cli
-description: Read, search and send the user's email from the terminal via the bundled `email` command, the same commands on every machine. Two backends behind one CLI - the Gmail API with a per-account OAuth token (works from any machine, fast search with Gmail query syntax) and macOS Mail.app over JavaScript for Automation (for the non-Google accounts Gmail cannot serve, e.g. iCloud; macOS only; launches Mail). Accounts are names mapped in ~/.config/email-cli/config.json and differ per machine, so run `email accounts` before passing `-a` and never guess a name; `--backend auto` picks Gmail when a token exists, else Mail.app, and never falls back from Gmail to Mail.app. Commands - `email accounts`, `email mailboxes`, `email list <mailbox>`, `email search "<query>"`, `email read <id>`, `email attachments <id> --out DIR`, `email send <to> --subject ... --yes` (`--draft` saves a new Gmail draft instead), `email reply <id> --yes` (threaded reply; `--draft` saves it as a Gmail draft in the thread instead), and Gmail drafts - `email drafts [-q QUERY]`, `email draft-show <draft_id>`, `email draft-update <draft_id> --file draft.md --yes` (keeps thread and reply headers), `email draft-delete <draft_id>... --yes`, `email draft-send <draft_id>... --yes` (sends drafts as stored, in their thread). `send`/`reply` take `--file <draft.md>` instead of `--body` to reflow a hard-wrapped Markdown draft into normal email paragraphs. Every read supports --json. Use when the user wants to read, find, or answer email, save an attachment, or a heartbeat needs a mailbox as data.
+description: Read, search and send the user's email from the terminal via the bundled `email` command, the same commands on every machine. Three backends behind one CLI - the Gmail API with a per-account OAuth token (works from any machine, fast search with Gmail query syntax), Microsoft Graph for Outlook / Hotmail / Microsoft 365 accounts (any machine, one browser sign-in, nothing to configure) and macOS Mail.app over JavaScript for Automation (for the non-Google accounts Gmail cannot serve, e.g. iCloud; macOS only; launches Mail). Accounts are names mapped in ~/.config/email-cli/config.json and differ per machine, so run `email accounts` before passing `-a` and never guess a name; `--backend auto` picks Outlook for an account connected with `connect --outlook`, Gmail when a token exists, else Mail.app, and never falls back from Gmail or Outlook to Mail.app. Commands - `email accounts`, `email mailboxes`, `email list <mailbox>`, `email search "<query>"`, `email read <id>`, `email attachments <id> --out DIR`, `email send <to> --subject ... --yes` (`--draft` saves a new Gmail draft instead), `email reply <id> --yes` (threaded reply; `--draft` saves it as a Gmail draft in the thread instead), and Gmail drafts - `email drafts [-q QUERY]`, `email draft-show <draft_id>`, `email draft-update <draft_id> --file draft.md --yes` (keeps thread and reply headers), `email draft-delete <draft_id>... --yes`, `email draft-send <draft_id>... --yes` (sends drafts as stored, in their thread). `send`/`reply` take `--file <draft.md>` instead of `--body` to reflow a hard-wrapped Markdown draft into normal email paragraphs. Every read supports --json. Use when the user wants to read, find, or answer email, save an attachment, or a heartbeat needs a mailbox as data.
 ---
 
 # email-cli
@@ -39,6 +39,17 @@ in Mail.app. Without that file no account is known and every command stops with
   pending sync (exit 3 while still pending). Both also exist as `auth status` /
   `auth sync`. Source `local` means the token exists but its vault sync is
   unverified.
+- **Outlook backend:** `email connect --outlook -a <name> [--access read|write]`
+  (detached, like Google's) or `email auth login --outlook -a <name>`
+  (foreground). Microsoft's page opens; the user signs in and clicks Accept.
+  Nothing to set up first: a public Microsoft client ID is built in
+  (`MICROSOFT_CLIENT_ID` or `~/.config/email-cli/microsoft_client.json`
+  `{"client_id": ...}` override it). `read` grants `Mail.Read`; `write` adds
+  `Mail.ReadWrite` and `Mail.Send`. The token is saved under
+  `~/.config/email-cli/accounts/<name>/outlook-token.json` (vault account
+  `<name>-outlook`), refreshed on use; the account gets `"provider": "outlook"`
+  in config.json. A work or school account whose IT only allows approved apps
+  fails with an "administrator" error: that is the user's IT to unblock.
 - **Mail.app backend:** no auth of its own; it uses the accounts Mail.app has.
 - **Without a terminal (Claude Desktop extension):** `email google-setup` prints
   the one-time Google Cloud steps (own project, Gmail API, consent screen,
@@ -62,7 +73,9 @@ to stderr (`-v` for INFO logs), so `email … --json | jq` always parses. `send`
 `reply`, `draft-update`, `draft-delete` and `draft-send` are dry runs that print what would be
 sent unless `--yes`.
 
-Ids: Gmail ids are Gmail's message ids. Mail.app ids are
+Ids: Gmail ids are Gmail's message ids. Outlook ids are Graph's immutable ids
+(they survive a move between folders); an Outlook draft id is its message id.
+Mail.app ids are
 `<account>:<mailbox path>:<id>` and `read` / `attachments` infer the backend
 from that shape. Both are stable for a caller's own state. Draft ids are Gmail's
 draft ids (`r-...`), not message ids.
@@ -96,6 +109,12 @@ email draft-update r-1234567890 --subject "Re: quote v2" --attach pv.pdf -a defa
 email draft-delete r-1234567890 r-0987654321 -a default --yes
 email draft-send r-1234567890 r-0987654321 -a default --yes     # sends drafts as stored, same thread
 email auth login -a default --access read
+
+# Outlook / Hotmail / Microsoft 365 (same commands once connected)
+email connect --outlook -a hotmail --access write     # browser sign-in, returns at once; then `email connect-status`
+email list INBOX -a hotmail --since 2026-12-01
+email search "from:alice newer_than:30d has:attachment" -a hotmail   # rewritten to Outlook's search syntax
+email reply AAMkAD... --file draft.md -a hotmail --draft             # reply draft in the conversation
 ```
 
 ## Recipes
@@ -128,7 +147,10 @@ Message-ID/References/threadId and sets them on the outgoing message; on
 Mail.app it hands off to Mail's own `reply` command, so `--to`/`--subject` are
 not accepted for that backend (Mail.app already sets them from the original).
 
-**Drafts are Gmail only.** `drafts` lists, `draft-show` prints one,
+**Drafts are Gmail and Outlook.** On Outlook a draft is a message of the Drafts
+folder: `draft-update` patches only the fields given (attachments still
+dropped unless `--keep-attachments`), `draft-delete` moves it to Deleted
+Items, `draft-send` sends it. The rest of this paragraph is Gmail's behaviour. `drafts` lists, `draft-show` prints one,
 `draft-update` rewrites one in place, `draft-delete` removes one or more
 permanently (not via Trash), `draft-send` sends one or more exactly as stored
 (recipients, thread, attachments, HTML) and Gmail then drops them from the
@@ -149,10 +171,12 @@ store.
 | backend | needs                                           | strengths                                    | limits                                                                                                                                                                                   |
 | ------- | ----------------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | gmail   | `email auth login -a <name>` once, in a browser | any machine, Gmail search, fast, attachments | Google accounts only                                                                                                                                                                     |
+| outlook | `email connect --outlook -a <name>` once         | any machine, server-side search, attachments | search is Outlook's: `from:`, `to:`, `subject:`, words; `newer_than:`, `after:`, `before:`, `has:attachment`, `filename:` are rewritten; `is:`, `label:`, `in:`... are refused (use `--mailbox`, `--since`); attachments sent up to 3 MB each |
 | mailapp | macOS with Mail.app and its accounts            | every account Mail.app has                   | Mac only; `--in body` reads each body (refused past 500 candidates, so bound it with `--since` and a mailbox); on an account with a Gmail token it runs through the Gmail API instead |
 
-`auto` = gmail when `~/.config/email-cli/accounts/<name>/token.json` exists,
-else mailapp on macOS. Mail.app is the
+`auto` = outlook for an account with `"provider": "outlook"` (mailapp on a Mac
+when its Outlook token is missing and it has a Mail.app account), gmail when
+`~/.config/email-cli/accounts/<name>/token.json` exists, else mailapp on macOS. Mail.app is the
 backend of last resort, used only when the account asked for has no other way
 in: driving it launches Mail on the user's screen. A Gmail failure (timeout,
 429/5xx, dead token) is reported as an error, never retried through Mail.app.

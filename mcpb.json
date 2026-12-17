@@ -1,7 +1,7 @@
 {
   "display_name": "Email",
-  "description": "Read, search and answer your email from Claude: Gmail through your own Google sign-in, or any account of the Mac's Mail app.",
-  "long_description": "Reads, searches and answers your email: lists and searches messages, reads them, saves attachments, and writes replies and drafts. Nothing is ever sent without your confirmation in Claude.\n\nSetup with Gmail (about five minutes, free, once):\n1. Install Claude in Chrome and sign in to Google in Chrome with the address to connect.\n2. In Claude, ask: \"set up my email\". Claude calls `google_setup` and walks you through Google Cloud Console in Chrome, click by click: a project of your own, the Gmail API, and a sign-in client of type Desktop app. You type passwords and accept terms yourself.\n3. Paste the Client ID and Client secret Google shows into this extension's settings (or just leave the downloaded file in Downloads).\n4. Claude calls `connect`: a Google page opens, you choose your account and allow access. Your sign-in stays on this Mac.\n\nThe same Google project and client also work for the Google Drive extension. Connect more addresses by asking Claude to connect another account.\n\nOn a Mac without Google: accounts already set up in the Mail app (iCloud, Outlook, any IMAP, Gmail too) work with no Google project. Ask Claude to connect your Mail app account, and allow Claude to control Mail when macOS asks. Search is slower there.",
+  "description": "Read, search and answer your email from Claude: Outlook and Hotmail with one click, Gmail through your own Google sign-in, or any account of the Mac's Mail app.",
+  "long_description": "Reads, searches and answers your email: lists and searches messages, reads them, saves attachments, and writes replies and drafts. Nothing is ever sent without your confirmation in Claude.\n\nSetup with Outlook, Hotmail, Live or Microsoft 365 (one minute, nothing to configure):\n1. In Claude, ask: \"connect my Outlook email\".\n2. A Microsoft page opens in your browser. Sign in with your address, then click Accept.\n3. Back in Claude, ask it to check: your mail is ready. Your sign-in stays on this computer.\nWork or school accounts: some companies only allow apps their IT has approved. If Microsoft says an administrator must approve, send that screen to your IT, or use the Mail app on a Mac (below).\n\nSetup with Gmail (about five minutes, free, once):\n1. Install Claude in Chrome and sign in to Google in Chrome with the address to connect.\n2. In Claude, ask: \"set up my email\". Claude calls `google_setup` and walks you through Google Cloud Console in Chrome, click by click: a project of your own, the Gmail API, and a sign-in client of type Desktop app. You type passwords and accept terms yourself.\n3. Paste the Client ID and Client secret Google shows into this extension's settings (or just leave the downloaded file in Downloads).\n4. Claude calls `connect`: a Google page opens, you choose your account and allow access. Your sign-in stays on this Mac.\n\nThe same Google project and client also work for the Google Drive extension. Connect more addresses by asking Claude to connect another account.\n\nOn a Mac without Google: accounts already set up in the Mail app (iCloud, any IMAP, Gmail and Outlook too) work with no Google project. Ask Claude to connect your Mail app account, and allow Claude to control Mail when macOS asks. Search is slower there.",
   "platforms": [
     "darwin",
     "linux"
@@ -15,7 +15,7 @@
     "client_id": {
       "type": "string",
       "title": "Google Client ID",
-      "description": "From Google Cloud Console → Google Auth Platform → Clients (type Desktop app). Leave empty for the Mail app only.",
+      "description": "Gmail only. From Google Cloud Console → Google Auth Platform → Clients (type Desktop app). Leave empty for Outlook or the Mail app.",
       "required": false
     },
     "client_secret": {
@@ -36,6 +36,7 @@
     "group": "messages",
     "rank": 40,
     "needs": [
+      "For Outlook, Hotmail or Microsoft 365: nothing, sign in once in the browser",
       "For Gmail: a free Google Cloud project of your own. Ask Claude in Chrome to guide you, click by click",
       "Or: any account already set up in the Mac's Mail app, nothing else"
     ]

@@ -15,18 +15,23 @@
 
 Accounts are names (`default`, `work`, `icloud`...) mapped in
 ~/.config/email-cli/config.json to an address and, where relevant, the Mail.app
-account name. Each command takes `--account` and `--backend auto|gmail|mailapp`:
+account name. Each command takes `--account` and `--backend auto|gmail|outlook|mailapp`:
 
   gmail     Google's REST API with an OAuth token stored per account under
             ~/.config/email-cli/accounts/<name>/token.json (the OAuth client is
             the user's own Desktop app client, shared with gdrive-cli). `email auth login` asks for read
             access (gmail.readonly: no send, no draft writes) or write access. Works from any machine, searches
             with Gmail's query syntax, fast on large mailboxes.
+  outlook   Microsoft Graph for Outlook accounts (outlook.com, hotmail, Microsoft 365)
+            with a token under ~/.config/email-cli/accounts/<name>/outlook-token.json.
+            Works from any machine; Gmail-style dates and has:attachment are
+            rewritten into Outlook's search syntax.
   mailapp   macOS Mail.app driven over JavaScript for Automation. Covers the
             accounts Gmail cannot (iCloud, IMAP) but only on a Mac, launches
             Mail when it is closed, and full-text search there is slow: bound
             it with --since and a mailbox.
-  auto      gmail when the account has a token, else mailapp on macOS. A Gmail
+  auto      outlook for an account connected with `connect --outlook`, gmail when
+            the account has a token, else mailapp on macOS. A Gmail or Outlook
             failure is reported, never retried through Mail.app.
 
 Without a terminal: `google-setup` prints the Google Cloud steps (GOOGLE_SETUP.md),
@@ -35,7 +40,7 @@ account, and `connect-status` reports how it went.
 
 Commands: accounts, mailboxes, list, search, read, attachments, send, reply, connect,
 connect-status, google-setup, and
-the Gmail-only drafts, draft-show, draft-update, draft-delete. send, reply,
+the Gmail and Outlook drafts, draft-show, draft-update, draft-delete, draft-send. send, reply,
 draft-update and draft-delete are dry runs unless --yes. Every read supports --json; message ids are the backend's own
 (Gmail id, or Mail.app "<account>:<mailbox>:<id>"), stable for the caller.
 """
@@ -60,6 +65,7 @@ import click
 # Entry points may be symlinked into a shared bin directory.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import email_auth_store as auth_store
+import email_outlook as outlook
 
 CONFIG_DIR = pathlib.Path.home() / ".config" / "email-cli"
 CONFIG_PATH = CONFIG_DIR / "config.json"
@@ -73,7 +79,7 @@ GMAIL_WRITE_SCOPES = ["https://www.googleapis.com/auth/gmail.modify", "https://w
 # Chosen at `email auth login`: a read token is refused by Google itself on send and draft writes.
 GMAIL_ACCESS_SCOPES = {"read": ["https://www.googleapis.com/auth/gmail.readonly"], "write": GMAIL_WRITE_SCOPES}
 IS_MACOS = sys.platform == "darwin"
-BACKENDS = ("auto", "gmail", "mailapp")
+BACKENDS = ("auto", "gmail", "outlook", "mailapp")
 
 log = logging.getLogger("email")
 
@@ -103,9 +109,10 @@ def account_config(name: str | None) -> tuple[str, dict]:
         raise click.ClickException(f"unknown account {name!r}; known: {', '.join(cfg['accounts'])}")
 
 
-NO_ACCOUNT = ("no email account is set up yet. From Claude: call `google_setup` and follow it, then `connect` "
+NO_ACCOUNT = ("no email account is set up yet. From Claude: for Outlook, Hotmail, Live or Microsoft 365, call `connect` "
+              "with `use_outlook` (nothing to set up first); for Gmail, call `google_setup` and follow it, then `connect` "
               "(or, on a Mac, `connect` with `mailapp` set to an account of the Mail app). "
-              "In a terminal: `email connect`.")
+              "In a terminal: `email connect --outlook` or `email connect`.")
 
 
 def save_config(cfg: dict) -> None:
@@ -216,6 +223,13 @@ def is_gmail_hosted(acc: dict, servers: dict[str, str]) -> bool:
 
 
 def resolve_backend(option: str, account: str, acc: dict, macos: bool = IS_MACOS) -> str:
+    if option == "auto" and acc.get("provider") == "outlook":
+        if outlook.has_token(account):
+            return "outlook"
+        if not (macos and acc.get("mailapp")):
+            raise click.ClickException(f"account {account!r} is not signed in to Outlook. From Claude: call `connect` with "
+                                       f"account {account!r} and `use_outlook`. In a terminal: `email connect --outlook -a {account}`")
+        return "mailapp"
     if option == "auto":
         if not token_path(account).exists():
             auth_store.restore(token_path(account), "email", account)
@@ -391,9 +405,12 @@ def gmail_service(account: str):
     return GmailApi(account)
 
 
-def run_backend(option: str, account: str, acc: dict, gmail, mailapp, macos: bool = IS_MACOS) -> None:
-    """Run `gmail` or `mailapp` for the resolved backend; a Gmail failure surfaces as is."""
-    (gmail if resolve_backend(option, account, acc, macos) == "gmail" else mailapp)()
+def run_backend(option: str, account: str, acc: dict, gmail, mailapp, macos: bool = IS_MACOS, outlook=None) -> None:
+    """Run the callable of the resolved backend; a Gmail or Outlook failure surfaces as is."""
+    chosen = resolve_backend(option, account, acc, macos)
+    if chosen == "outlook" and outlook is None:
+        raise click.ClickException("this command does not support Outlook yet")
+    {"gmail": gmail, "mailapp": mailapp, "outlook": outlook}[chosen]()
 
 
 def client_project_id(account: str | None) -> str:
@@ -796,13 +813,14 @@ def accounts(as_json: bool) -> None:
     rows = []
     for name, acc in cfg["accounts"].items():
         rows.append({"name": name, "address": acc.get("address", ""), "mailapp": acc.get("mailapp", ""), "gmail_token": token_path(name).exists(),
-                     "gmail_access": gmail_access(name),
+                     "gmail_access": gmail_access(name), "outlook_token": outlook.token_path(name).exists(), "outlook_access": outlook.access(name),
                      "gmail_hosted": is_gmail_hosted(acc, servers), "default": name == cfg.get("default_account")})
     if as_json:
         click.echo(json.dumps(rows, indent=2))
         return
     for r in rows:
-        backend = f"gmail ({r['gmail_access']})" if r["gmail_token"] else ("mailapp" if IS_MACOS and r["mailapp"] else "-")
+        backend = (f"outlook ({r['outlook_access']})" if r["outlook_token"] else f"gmail ({r['gmail_access']})" if r["gmail_token"]
+                   else "mailapp" if IS_MACOS and r["mailapp"] else "-")
         hint = f"  (Google account: email auth login -a {r['name']})" if r["gmail_hosted"] and not r["gmail_token"] else ""
         click.echo(f"{'*' if r['default'] else ' '} {r['name']:<10} {r['address']:<30} mailapp={r['mailapp'] or '-':<10} → {backend}{hint}")
 
@@ -812,12 +830,22 @@ def auth() -> None:
     """Gmail OAuth tokens."""
 
 
-@auth.command("login", epilog="\b\nExamples:\n  email auth login -a default --access read\n  email auth login -a work --access write")
+@auth.command("login", epilog="\b\nExamples:\n  email auth login -a default --access read\n  email auth login -a work --access write\n  email auth login -a hotmail --outlook --access write")
 @account_option
 @click.option("--access", type=click.Choice(sorted(GMAIL_ACCESS_SCOPES)), prompt="Access (read: read-only, no send or drafts; write: read, send, drafts)",
-              help="read grants gmail.readonly only; write grants gmail.modify + gmail.compose (send, drafts)")
-def auth_login(account: str | None, access: str) -> None:
+              help="read grants read-only mail access; write also grants send and drafts")
+@click.option("--outlook", "use_outlook", is_flag=True, help="sign in to a Microsoft account (Outlook, Hotmail, Microsoft 365) instead of Google")
+def auth_login(account: str | None, access: str, use_outlook: bool) -> None:
     """Consent in the browser for read or write access; the token is saved under ~/.config/email-cli/accounts/<name>/."""
+    import webbrowser
+
+    if use_outlook:
+        name = account or load_config().get("default_account") or "default"
+        hint = load_config().get("accounts", {}).get(name, {}).get("address")
+        me = outlook.consent(name, access, hint, lambda url: (click.echo(f"Opening {url}", err=True), webbrowser.open(url)), CONNECT_TIMEOUT_S)
+        register_account(name, address=outlook.profile_address(me), provider="outlook")
+        click.echo(f"{access} Outlook token saved for {name} ({outlook.profile_address(me)}) → {outlook.token_path(name)}")
+        return
     name, acc = account_config(account)
     gmail_consent(name, access, login_hint=acc.get("address") or None)
     click.echo(f"{access} token saved for {name} ({acc.get('address')}) → {token_path(name)}")
@@ -884,6 +912,24 @@ def gmail_address(creds) -> str:
 
 CONNECTED_PAGE = (b"<!doctype html><meta charset=utf-8><title>Email connected</title>"
                   b"<body style='font-family:system-ui;margin:3em'><h1>Done</h1><p>You can close this tab and go back to Claude.</p>")
+
+
+def outlook_connect_flow(account: str, access: str, timeout: float = CONNECT_TIMEOUT_S, open_browser=None) -> None:
+    """Microsoft's loopback sign-in, reporting through the connect state file like Google's."""
+    import webbrowser
+
+    def on_url(url: str) -> None:
+        write_connect_state(step="waiting", provider="outlook", account=account, access=access, url=url, pid=os.getpid())
+        (open_browser or webbrowser.open)(url)
+
+    try:
+        hint = load_config().get("accounts", {}).get(account, {}).get("address")
+        address = outlook.profile_address(outlook.consent(account, access, hint, on_url, timeout))
+        register_account(account, address=address, provider="outlook")
+        write_connect_state(step="done", provider="outlook", account=account, access=access, address=address)
+    except Exception as exc:  # noqa: BLE001 — the state file is the detached run's only reader
+        message = exc.message if isinstance(exc, click.ClickException) else f"{type(exc).__name__}: {exc}"
+        write_connect_state(step="failed", provider="outlook", account=account, access=access, error=message)
 
 
 def connect_flow(account: str, access: str, timeout: float = CONNECT_TIMEOUT_S, open_browser=None) -> None:
@@ -988,21 +1034,23 @@ def google_setup(as_json: bool) -> None:
 
 @cli.command(epilog="\b\nExamples:\n  email connect\n  email connect -a work --access write\n"
                     "  email connect --client-file ~/Downloads/client_secret_123.apps.googleusercontent.com.json\n"
-                    "  email connect -a icloud --mailapp iCloud")
+                    "  email connect -a icloud --mailapp iCloud\n"
+                    "  email connect -a hotmail --outlook --access write")
 @click.option("--account", "-a", default=None, help="name for this mailbox (default: the configured default, else 'default')")
 @click.option("--access", type=click.Choice(sorted(GMAIL_ACCESS_SCOPES)), default="read", show_default=True,
-              help="read: gmail.readonly only; write: also send, reply and drafts")
+              help="read: read-only mail access; write: also send, reply and drafts")
 @click.option("--client-file", type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path), default=None,
               help="the Desktop app client JSON downloaded from Google Cloud; kept privately for later sign-ins")
 @click.option("--mailapp", default=None, help="macOS: use this Mail app account instead of Google (no Google project needed)")
+@click.option("--outlook", "use_outlook", is_flag=True, help="sign in to a Microsoft account (Outlook, Hotmail, Microsoft 365) instead of Google")
 @click.option("--wait", "wait_s", default=0, show_default=True, help="seconds to wait for the sign-in to finish (0: return once the page is open)")
 @click.option("--helper", is_flag=True, hidden=True, help="Run the sign-in in this process.")
 @json_option
-def connect(account: str | None, access: str, client_file: pathlib.Path | None, mailapp: str | None, wait_s: int, helper: bool, as_json: bool) -> None:
-    """Sign in to Gmail in the browser, no terminal needed, or register a Mail app account.
+def connect(account: str | None, access: str, client_file: pathlib.Path | None, mailapp: str | None, use_outlook: bool, wait_s: int, helper: bool, as_json: bool) -> None:
+    """Sign in to Gmail or Outlook in the browser, no terminal needed, or register a Mail app account.
 
-    Opens Google's sign-in page and returns at once; the page waits 10 minutes. Check
-    the result with `connect-status`. The Google OAuth client comes from the
+    Opens Google's (or with --outlook, Microsoft's) sign-in page and returns at once; the
+    page waits 10 minutes. Check the result with `connect-status`. The Google OAuth client comes from the
     GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET settings, --client-file,
     ~/.config/email-cli, or the newest client_secret_*.json in Downloads.
     """
@@ -1011,7 +1059,7 @@ def connect(account: str | None, access: str, client_file: pathlib.Path | None, 
     name = account or load_config().get("default_account") or "default"
     token_path(name)
     if helper:
-        connect_flow(name, access)
+        (outlook_connect_flow if use_outlook else connect_flow)(name, access)
         return
     if mailapp:
         if not IS_MACOS:
@@ -1023,13 +1071,15 @@ def connect(account: str | None, access: str, client_file: pathlib.Path | None, 
         result = {"step": "done", "account": name, "mailapp": mailapp}
         click.echo(json.dumps(result) if as_json else f"account {name} now reads Mail app account {mailapp!r}")
         return
-    if client_file or (client_config(name) is None and downloaded_client()):
-        adopt_client_file(client_file or downloaded_client())
-    require_client(name)
+    if not use_outlook:
+        if client_file or (client_config(name) is None and downloaded_client()):
+            adopt_client_file(client_file or downloaded_client())
+        require_client(name)
     stop_previous_connect()
-    write_connect_state(step="starting", account=name, access=access)
+    write_connect_state(step="starting", provider="outlook" if use_outlook else "gmail", account=name, access=access)
     # Detached so the sign-in outlives this command, which an MCP client waits on.
-    subprocess.Popen([sys.executable, str(pathlib.Path(__file__).resolve()), "connect", "--helper", "-a", name, "--access", access],
+    subprocess.Popen([sys.executable, str(pathlib.Path(__file__).resolve()), "connect", "--helper", "-a", name, "--access", access,
+                      *(["--outlook"] if use_outlook else [])],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     deadline = time.monotonic() + max(wait_s, 15)
     state = read_connect_state()
@@ -1046,12 +1096,20 @@ def emit_connect_state(state: dict, as_json: bool) -> None:
     step = state.get("step")
     if as_json:
         click.echo(json.dumps(state))
+    elif step == "waiting" and state.get("provider") == "outlook":
+        click.echo(f"Microsoft's sign-in page is open in the browser ({state['url']}). Sign in with the Outlook, Hotmail "
+                   "or work address, then click Accept on the permissions page. Then check with `connect-status`.")
     elif step == "waiting":
         click.echo(f"Google's sign-in page is open in the browser ({state['url']}). Choose the account; on \"Google hasn't "
                    "verified this app\" click Continue, or Advanced then Go to … (unsafe); tick every box and Continue. "
                    "Then check with `connect-status`.")
     elif step == "done":
-        click.echo(f"account {state['account']} connected to Gmail as {state.get('address')} ({state.get('access')} access)")
+        service = "Outlook" if state.get("provider") == "outlook" else "Gmail"
+        click.echo(f"account {state['account']} connected to {service} as {state.get('address')} ({state.get('access')} access)")
+    elif step == "failed" and state.get("provider") == "outlook" and "admin" in str(state.get("error")).lower():
+        raise click.ClickException(f"sign-in of account {state.get('account')} failed: {state.get('error')}. This work or school "
+                                   "account only accepts apps its IT administrator approved: ask them to allow the app named on "
+                                   "Microsoft's sign-in page, or use the Mail app (`connect` with `mailapp`) on a Mac.")
     elif step == "failed":
         raise click.ClickException(f"sign-in of account {state.get('account')} failed: {state.get('error')}")
     elif step == "starting":
@@ -1075,7 +1133,7 @@ def connect_status(as_json: bool) -> None:
 @backend_option
 @json_option
 def mailboxes(account: str | None, backend: str, as_json: bool) -> None:
-    """List mailboxes (Mail.app, recursive) or labels (Gmail) of an account."""
+    """List mailboxes (Mail.app and Outlook, recursive) or labels (Gmail) of an account."""
     name, acc = account_config(account)
 
     def show(rows: list[dict]) -> None:
@@ -1088,7 +1146,8 @@ def mailboxes(account: str | None, backend: str, as_json: bool) -> None:
 
     run_backend(backend, name, acc,
                 gmail=lambda: show([{"path": lb["name"], "id": lb["id"], "type": lb.get("type")} for lb in gmail_labels(gmail_service(name))]),
-                mailapp=lambda: show(mailapp_mailboxes(acc["mailapp"])))
+                mailapp=lambda: show(mailapp_mailboxes(acc["mailapp"])),
+                outlook=lambda: show(outlook.folders(outlook.Graph(name))))
 
 
 @cli.command("list", epilog="\b\nExamples:\n  email list INBOX -a default --since 2026-10-01 --limit 20\n  email list sent -a work --since 2026-10-01 --json")
@@ -1099,16 +1158,17 @@ def mailboxes(account: str | None, backend: str, as_json: bool) -> None:
 @backend_option
 @json_option
 def list_cmd(mailbox: str, since: str | None, limit: int, account: str | None, backend: str, as_json: bool) -> None:
-    """Recent messages of a mailbox (Mail.app path like "Projects/House") or Gmail label.
+    """Recent messages of a mailbox (Mail.app or Outlook path like "Projects/House") or Gmail label.
 
-    MAILBOX "sent" resolves to the account's own sent folder on either backend.
+    MAILBOX "sent" resolves to the account's own sent folder on every backend.
     """
     name, acc = account_config(account)
     when = parse_since(since)
     q = f"after:{when.strftime('%Y/%m/%d')}" if when else ""
     run_backend(backend, name, acc,
                 gmail=lambda: emit(gmail_items(gmail_service(name), name, q, limit, mailbox), as_json),
-                mailapp=lambda: emit(mailapp_items(name, acc["mailapp"], mailbox, when, limit), as_json))
+                mailapp=lambda: emit(mailapp_items(name, acc["mailapp"], mailbox, when, limit), as_json),
+                outlook=lambda: emit(outlook.items(outlook.Graph(name), name, mailbox, limit, since=when), as_json))
 
 
 @cli.command(epilog="\b\nExamples:\n  email search \"from:alice newer_than:90d\" -a default\n  email search \"invoice\" -a icloud --mailbox INBOX --in body --since 2026-09-01")
@@ -1121,7 +1181,9 @@ def list_cmd(mailbox: str, since: str | None, limit: int, account: str | None, b
 @backend_option
 @json_option
 def search(query: str, mailbox: str | None, since: str | None, limit: int, field: str, account: str | None, backend: str, as_json: bool) -> None:
-    """Search messages. Gmail: full query syntax (from:, subject:, has:attachment, newer_than:30d...). Mail.app: substring on one field."""
+    """Search messages. Gmail: full query syntax (from:, subject:, has:attachment, newer_than:30d...).
+    Outlook: its own search (from:, to:, subject:, words), with newer_than:, after:, before:,
+    has:attachment and filename: rewritten. Mail.app: substring on one field."""
     name, acc = account_config(account)
     when = parse_since(since)
 
@@ -1145,8 +1207,16 @@ def search(query: str, mailbox: str | None, since: str | None, limit: int, field
                     gmail=lambda: emit(gmail_items(gmail_service(name), name, gmail_body_query(query, mailbox, when), limit, None), as_json),
                     mailapp=via_mailapp)
         return
+    def via_outlook() -> None:
+        operator = outlook.unsupported_operator(query)
+        if operator:
+            raise click.ClickException(f"{query!r} uses {operator}, which Outlook search has no equivalent for; "
+                                       f"use --mailbox for a folder and --since for a date")
+        emit(outlook.items(outlook.Graph(name), name, mailbox, limit, since=when, query=query), as_json)
+
     q = query + (f" after:{when.strftime('%Y/%m/%d')}" if when else "")
-    run_backend(backend, name, acc, gmail=lambda: emit(gmail_items(gmail_service(name), name, q, limit, mailbox), as_json), mailapp=via_mailapp)
+    run_backend(backend, name, acc, gmail=lambda: emit(gmail_items(gmail_service(name), name, q, limit, mailbox), as_json), mailapp=via_mailapp,
+                outlook=via_outlook)
 
 
 @cli.command(epilog="\b\nExamples:\n  email read 18f3a2b9c0d1e2f3 -a default\n  email read \"Google:INBOX:1234\" -a default --json")
@@ -1158,7 +1228,8 @@ def read(msg_id: str, account: str | None, backend: str, as_json: bool) -> None:
     """Print one message: headers, plain-text body, attachment names."""
     name, acc = account_config(account)
     backend = "mailapp" if msg_id.count(":") >= 2 else resolve_backend(backend, name, acc)
-    msg = gmail_read(gmail_service(name), name, msg_id) if backend == "gmail" else mailapp_read(name, msg_id)
+    msg = (gmail_read(gmail_service(name), name, msg_id) if backend == "gmail" else outlook.read(outlook.Graph(name), name, msg_id)
+           if backend == "outlook" else mailapp_read(name, msg_id))
     if as_json:
         click.echo(json.dumps(msg, ensure_ascii=False, indent=2))
         return
@@ -1178,7 +1249,9 @@ def attachments(msg_id: str, out: str, account: str | None, backend: str) -> Non
     """Save a message's attachments to --out."""
     name, acc = account_config(account)
     backend = "mailapp" if msg_id.count(":") >= 2 else resolve_backend(backend, name, acc)
-    saved = gmail_save_attachments(gmail_service(name), msg_id, pathlib.Path(out)) if backend == "gmail" else mailapp_save_attachments(msg_id, pathlib.Path(out))
+    saved = (gmail_save_attachments(gmail_service(name), msg_id, pathlib.Path(out)) if backend == "gmail"
+             else outlook.save_attachments(outlook.Graph(name), msg_id, pathlib.Path(out)) if backend == "outlook"
+             else mailapp_save_attachments(msg_id, pathlib.Path(out)))
     for p in saved:
         click.echo(str(p))
 
@@ -1202,29 +1275,39 @@ file_option = click.option("--file", "file_", default=None, type=click.Path(exis
 @click.option("--cc", default=None)
 @click.option("--attach", multiple=True, type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path))
 @click.option("--yes", is_flag=True, help="actually send; without it the message is only shown")
-@click.option("--draft", is_flag=True, help="Gmail only: save it as a new draft instead of sending it")
+@click.option("--draft", is_flag=True, help="Gmail and Outlook: save it as a new draft instead of sending it")
 @account_option
 @backend_option
 def send(to: str, subject: str, body: str | None, file_: pathlib.Path | None, cc: str | None, attach: tuple[pathlib.Path, ...], yes: bool, draft: bool, account: str | None, backend: str) -> None:
     """Send a plain-text email from an account. Dry run unless --yes or --draft."""
     name, acc = account_config(account)
     backend = resolve_backend(backend, name, acc)
-    if draft and backend != "gmail":
-        raise click.ClickException("--draft needs the gmail backend: Mail.app exposes no scriptable draft store")
+    if draft and backend == "mailapp":
+        raise click.ClickException("--draft needs the gmail or outlook backend: Mail.app exposes no scriptable draft store")
     if draft and yes:
         raise click.ClickException("--draft and --yes are exclusive: a draft is never sent")
     if backend == "gmail":
         require_gmail_write(name)
+    if backend == "outlook":
+        outlook.require_write(name)
     text = resolve_body(body, file_)
     sender = acc.get("address") or ""
     mode = "DRAFT" if draft else "SEND" if yes else "dry run"
     click.echo(f"[{mode}] via {backend} as {sender}\n  to: {to}\n  cc: {cc or '-'}\n  subject: {subject}\n  attachments: {', '.join(p.name for p in attach) or '-'}\n\n{text}", err=not (yes or draft))
+    if draft and backend == "outlook":
+        click.echo(f"draft: {outlook.create_draft(outlook.Graph(name), to, subject, text, cc, list(attach))}")
+        return
     if draft:
         click.echo(f"draft: {gmail_draft(gmail_service(name), build_message(sender, to, subject, text, cc, list(attach)))}")
         return
     if not yes:
         return
-    if backend == "gmail":
+    if backend == "outlook":
+        graph = outlook.Graph(name)
+        msg_id = outlook.create_draft(graph, to, subject, text, cc, list(attach))
+        outlook.send_draft(graph, msg_id)
+        click.echo(f"sent: {msg_id}")
+    elif backend == "gmail":
         click.echo(f"sent: {gmail_send(gmail_service(name), build_message(sender, to, subject, text, cc, list(attach)))}")
     else:
         mailapp_send(acc["mailapp"], sender, to, subject, text, cc, list(attach))
@@ -1240,21 +1323,38 @@ def send(to: str, subject: str, body: str | None, file_: pathlib.Path | None, cc
 @click.option("--subject", default=None, help="override subject (default: original subject, 'Re: ' prefixed once)")
 @click.option("--attach", multiple=True, type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path))
 @click.option("--yes", is_flag=True, help="actually send; without it the message is only shown")
-@click.option("--draft", is_flag=True, help="Gmail only: save the reply as a draft in the thread instead of sending it")
+@click.option("--draft", is_flag=True, help="Gmail and Outlook: save the reply as a draft in the thread instead of sending it")
 @account_option
 @backend_option
 def reply(msg_id: str, body: str | None, file_: pathlib.Path | None, to: str | None, cc: str | None, subject: str | None, attach: tuple[pathlib.Path, ...], yes: bool, draft: bool, account: str | None, backend: str) -> None:
     """Reply to msg_id in its existing thread (Gmail: In-Reply-To/References + threadId;
-    Mail.app: its own reply). Dry run unless --yes or --draft."""
+    Outlook and Mail.app: their own reply). Dry run unless --yes or --draft."""
     name, acc = account_config(account)
     backend = "mailapp" if msg_id.count(":") >= 2 else resolve_backend(backend, name, acc)
     text = resolve_body(body, file_)
     sender = acc.get("address") or ""
-    if draft and backend != "gmail":
-        raise click.ClickException("--draft needs the gmail backend: Mail.app exposes no scriptable reply draft")
+    if draft and backend == "mailapp":
+        raise click.ClickException("--draft needs the gmail or outlook backend: Mail.app exposes no scriptable reply draft")
     if draft and yes:
         raise click.ClickException("--draft and --yes are exclusive: a draft is never sent")
-    if backend == "gmail":
+    if backend == "outlook":
+        outlook.require_write(name)
+        graph = outlook.Graph(name)
+        orig = outlook.read(graph, name, msg_id)
+        subj = subject or reply_subject(orig["subject"])
+        rcpt = to or orig["from"]
+        rcc = cc if cc is not None else (orig.get("cc") or None)
+        mode = "DRAFT" if draft else "SEND" if yes else "dry run"
+        click.echo(f"[{mode}] via outlook as {sender}\n  to: {rcpt}\n  cc: {rcc or '-'}\n  subject: {subj}\n  thread: {orig['thread_id']}\n  attach: {', '.join(a.name for a in attach) or '-'}\n\n{text}", err=not (yes or draft))
+        if not (yes or draft):
+            return
+        draft_id = outlook.create_reply(graph, msg_id, text, to, rcc, subject, list(attach))
+        if draft:
+            click.echo(f"draft: {draft_id}")
+        else:
+            outlook.send_draft(graph, draft_id)
+            click.echo(f"sent: {draft_id}")
+    elif backend == "gmail":
         require_gmail_write(name)
         svc = gmail_service(name)
         orig = gmail_read(svc, name, msg_id)
@@ -1286,13 +1386,28 @@ def reply(msg_id: str, body: str | None, file_: pathlib.Path | None, to: str | N
         click.echo("sent via Mail.app")
 
 
-# --- Gmail drafts ----------------------------------------------------------------
+# --- drafts (Gmail and Outlook) ---------------------------------------------------
+
+def drafts_backend(backend: str, name: str, acc: dict) -> str:
+    """Drafts live behind the Gmail or Outlook API: Mail.app exposes no scriptable draft store."""
+    chosen = resolve_backend(backend, name, acc)
+    if chosen == "mailapp":
+        raise click.ClickException(f"draft commands need the gmail or outlook backend; account {name!r} has no token "
+                                   f"(run `email auth login -a {name}`, or `email connect --outlook -a {name}`)")
+    return chosen
+
 
 def drafts_service(backend: str, name: str, acc: dict):
-    """Drafts live only behind the Gmail API: Mail.app exposes no scriptable draft store."""
-    if resolve_backend(backend, name, acc) != "gmail":
-        raise click.ClickException(f"draft commands need the gmail backend; account {name!r} has no Gmail token (run `email auth login -a {name}`)")
-    return gmail_service(name)
+    """The Gmail service, or the Graph client for an Outlook account."""
+    return outlook.Graph(name) if drafts_backend(backend, name, acc) == "outlook" else gmail_service(name)
+
+
+def require_write(svc, name: str) -> None:
+    (outlook.require_write if isinstance(svc, outlook.Graph) else require_gmail_write)(name)
+
+
+def read_draft(svc, name: str, draft_id: str) -> dict:
+    return outlook.draft_read(svc, name, draft_id) if isinstance(svc, outlook.Graph) else gmail_draft_read(svc, name, draft_id)
 
 
 def draft_summary(draft: dict) -> dict:
@@ -1308,15 +1423,17 @@ def fmt_ts(ts: int | None) -> str:
 
 
 @cli.command(epilog="\b\nExamples:\n  email drafts -a default\n  email drafts -a default -q \"to:alice\" --json")
-@click.option("-q", "--query", default=None, help="Gmail query to filter drafts (e.g. 'to:alice subject:devis')")
+@click.option("-q", "--query", default=None, help="search query to filter drafts (e.g. 'to:alice subject:devis')")
 @click.option("--limit", default=30, show_default=True)
 @account_option
 @backend_option
 @json_option
 def drafts(query: str | None, limit: int, account: str | None, backend: str, as_json: bool) -> None:
-    """List Gmail drafts: id, thread, recipients, subject, date, attachments."""
+    """List drafts: id, thread, recipients, subject, date, attachments."""
     name, acc = account_config(account)
-    rows = [draft_summary(d) for d in gmail_drafts(drafts_service(backend, name, acc), name, query, limit)]
+    svc = drafts_service(backend, name, acc)
+    found = outlook.drafts(svc, name, query, limit) if isinstance(svc, outlook.Graph) else gmail_drafts(svc, name, query, limit)
+    rows = [draft_summary(d) for d in found]
     if as_json:
         click.echo(json.dumps(rows, ensure_ascii=False, indent=2))
         return
@@ -1332,9 +1449,9 @@ def drafts(query: str | None, limit: int, account: str | None, backend: str, as_
 @backend_option
 @json_option
 def draft_show(draft_id: str, account: str | None, backend: str, as_json: bool) -> None:
-    """Print one Gmail draft: headers, plain-text body, attachments."""
+    """Print one draft: headers, plain-text body, attachments."""
     name, acc = account_config(account)
-    d = gmail_draft_read(drafts_service(backend, name, acc), name, draft_id)
+    d = read_draft(drafts_service(backend, name, acc), name, draft_id)
     if as_json:
         click.echo(json.dumps(d, ensure_ascii=False, indent=2))
         return
@@ -1359,11 +1476,11 @@ def draft_show(draft_id: str, account: str | None, backend: str, as_json: bool) 
 @backend_option
 def draft_update(draft_id: str, body: str | None, file_: pathlib.Path | None, subject: str | None, to: str | None, cc: str | None,
                  attach: tuple[pathlib.Path, ...], keep_attachments: bool, yes: bool, account: str | None, backend: str) -> None:
-    """Rewrite a Gmail draft in place, keeping its thread and reply headers. Dry run unless --yes."""
+    """Rewrite a draft in place, keeping its thread and reply headers. Dry run unless --yes."""
     name, acc = account_config(account)
     svc = drafts_service(backend, name, acc)
-    require_gmail_write(name)
-    d = gmail_draft_read(svc, name, draft_id)
+    require_write(svc, name)
+    d = read_draft(svc, name, draft_id)
     # The draft's own body is the default, so stdin is never read implicitly here.
     text = resolve_body(body, file_) if body is not None or file_ is not None else d["body"]
     sender = d["from"] or acc.get("address") or ""
@@ -1371,11 +1488,17 @@ def draft_update(draft_id: str, body: str | None, file_: pathlib.Path | None, su
     rcc = (cc if cc is not None else d["cc"]) or None
     kept = d["attachments"] if keep_attachments else []
     dropped = [] if keep_attachments else d["attachments"]
-    click.echo(f"[{'UPDATE' if yes else 'dry run'}] draft {draft_id} via gmail as {sender}\n  to: {rcpt or '-'}\n  cc: {rcc or '-'}\n  subject: {subj}\n"
+    via = "outlook" if isinstance(svc, outlook.Graph) else "gmail"
+    click.echo(f"[{'UPDATE' if yes else 'dry run'}] draft {draft_id} via {via} as {sender}\n  to: {rcpt or '-'}\n  cc: {rcc or '-'}\n  subject: {subj}\n"
                f"  thread: {d['thread_id']}\n  in-reply-to: {d['in_reply_to'] or '-'}\n"
                f"  attachments kept: {', '.join(a['filename'] for a in kept) or '-'}\n  attachments added: {', '.join(p.name for p in attach) or '-'}\n"
                f"  attachments dropped: {', '.join(a['filename'] for a in dropped) or '-'}\n\n{text}", err=not yes)
     if not yes:
+        return
+    if isinstance(svc, outlook.Graph):
+        # Graph patches a draft in place, so only the changed fields are sent.
+        outlook.update_draft(svc, draft_id, to, cc, subject, text if body is not None or file_ is not None else None, dropped, list(attach))
+        click.echo(f"draft: {draft_id}")
         return
     kept_data = [(a, gmail_attachment_bytes(svc, d["message_id"], a)) for a in kept]
     msg = draft_message(d, sender, rcpt, rcc, subj, text, list(attach), kept_data)
@@ -1388,15 +1511,15 @@ def draft_update(draft_id: str, body: str | None, file_: pathlib.Path | None, su
 @account_option
 @backend_option
 def draft_delete(draft_ids: tuple[str, ...], yes: bool, account: str | None, backend: str) -> None:
-    """Delete Gmail drafts permanently (not moved to trash). Dry run unless --yes."""
+    """Delete drafts (Gmail: permanently; Outlook: to Deleted Items). Dry run unless --yes."""
     name, acc = account_config(account)
     svc = drafts_service(backend, name, acc)
-    require_gmail_write(name)
+    require_write(svc, name)
     for draft_id in draft_ids:
-        d = gmail_draft_read(svc, name, draft_id)
+        d = read_draft(svc, name, draft_id)
         click.echo(f"[{'DELETE' if yes else 'dry run'}] draft {draft_id}  to: {d['to'] or '-'}  subject: {d['subject']}", err=not yes)
         if yes:
-            gmail_draft_delete(svc, draft_id)
+            (outlook.delete_message if isinstance(svc, outlook.Graph) else gmail_draft_delete)(svc, draft_id)
             click.echo(f"deleted: {draft_id}")
 
 
@@ -1406,17 +1529,20 @@ def draft_delete(draft_ids: tuple[str, ...], yes: bool, account: str | None, bac
 @account_option
 @backend_option
 def draft_send(draft_ids: tuple[str, ...], yes: bool, account: str | None, backend: str) -> None:
-    """Send Gmail drafts as they are (recipients, thread, attachments). Dry run unless --yes."""
+    """Send drafts as they are (recipients, thread, attachments). Dry run unless --yes."""
     name, acc = account_config(account)
     svc = drafts_service(backend, name, acc)
-    require_gmail_write(name)
+    require_write(svc, name)
     # Every id is read first, so an unknown id fails before anything leaves.
-    found = [gmail_draft_read(svc, name, draft_id) for draft_id in draft_ids]
+    found = [read_draft(svc, name, draft_id) for draft_id in draft_ids]
     for d in found:
         atts = ", ".join(a["filename"] for a in d["attachments"]) or "-"
         click.echo(f"[{'SEND' if yes else 'dry run'}] draft {d['draft_id']}\n  to: {d['to'] or '-'}\n  cc: {d['cc'] or '-'}\n  bcc: {d['bcc'] or '-'}\n"
                    f"  subject: {d['subject']}\n  thread: {d['thread_id']}\n  attachments: {atts}\n\n{d['body']}\n", err=not yes)
-        if yes:
+        if yes and isinstance(svc, outlook.Graph):
+            outlook.send_draft(svc, d["draft_id"])
+            click.echo(f"sent: {d['draft_id']}")
+        elif yes:
             click.echo(f"sent: {gmail_draft_send(svc, d['draft_id'])}")
 
 

@@ -3,7 +3,8 @@
 **Visibility: public.**
 
 One `email` command for every machine: Gmail API where an OAuth token exists,
-macOS Mail.app (JavaScript for Automation) where a Mac is. See `SKILL.md`.
+Microsoft Graph for Outlook / Hotmail / Microsoft 365 accounts, macOS Mail.app
+(JavaScript for Automation) where a Mac is. See `SKILL.md`.
 
 ```bash
 bin/email accounts
@@ -21,6 +22,7 @@ uv run --script tests/test_email_cli.py
 uv run --script tests/test_drafts.py
 uv run --script tests/test_access.py
 uv run --script tests/test_auth_store.py
+uv run --script tests/test_outlook.py
 ```
 
 ## Credential synchronization
@@ -46,7 +48,8 @@ SDK copy exists but vault synchronization is unverified. Connect an account with
 and a Desktop app OAuth client, shared with gdrive-cli. `email connect` signs an
 account in through the browser from a detached helper and returns at once;
 `email connect-status` reports the outcome. `email connect --mailapp <name>`
-uses a Mail.app account instead. `mcpb.json` packs it as the "Email" Claude
+uses a Mail.app account instead, and `email connect --outlook` signs in to a
+Microsoft account with the built-in public client ID, no setup needed. `mcpb.json` packs it as the "Email" Claude
 Desktop extension (`mcp-bridge pack email-cli --version X.Y.Z`), whose settings
 feed `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` or
 `GOOGLE_CLIENT_FILE`.

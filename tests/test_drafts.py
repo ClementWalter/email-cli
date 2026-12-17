@@ -232,7 +232,7 @@ def test_gmail_draft_update_names_the_draft(stub):
 
 def test_drafts_service_refuses_mailapp(monkeypatch):
     monkeypatch.setattr(ec, "resolve_backend", lambda *a, **k: "mailapp")
-    with pytest.raises(click.ClickException, match="gmail backend"):
+    with pytest.raises(click.ClickException, match="gmail or outlook backend"):
         ec.drafts_service("auto", "icloud", {"mailapp": "iCloud"})
 
 
@@ -262,7 +262,7 @@ def test_send_draft_and_yes_are_exclusive(send_drafts):
 
 def test_send_draft_refuses_mailapp(cli_stub, monkeypatch):
     monkeypatch.setattr(ec, "resolve_backend", lambda *a, **k: "mailapp")
-    assert "gmail backend" in CliRunner().invoke(ec.cli, ["send", "a@y.test", "--subject", "S", "--body", "b", "--draft"]).output
+    assert "gmail or outlook backend" in CliRunner().invoke(ec.cli, ["send", "a@y.test", "--subject", "S", "--body", "b", "--draft"]).output
 
 
 def test_drafts_json_lists_draft_ids(cli_stub):
@@ -409,13 +409,13 @@ def test_draft_send_unknown_id_sends_nothing(writable):
 
 def test_draft_send_refuses_mailapp(cli_stub, monkeypatch):
     monkeypatch.setattr(ec, "resolve_backend", lambda *a, **k: "mailapp")
-    assert "gmail backend" in CliRunner().invoke(ec.cli, ["draft-send", "r-1"]).output
+    assert "gmail or outlook backend" in CliRunner().invoke(ec.cli, ["draft-send", "r-1"]).output
 
 
 def test_draft_commands_refuse_mailapp(cli_stub, monkeypatch):
     monkeypatch.setattr(ec, "resolve_backend", lambda *a, **k: "mailapp")
     result = CliRunner().invoke(ec.cli, ["drafts", "--backend", "mailapp"])
-    assert "draft commands need the gmail backend" in result.output
+    assert "draft commands need the gmail or outlook backend" in result.output
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, *sys.argv[1:]]))
