@@ -374,7 +374,7 @@ def summary(msg: dict, account: str, mailbox: str = "") -> dict:
     """The CLI's listing shape (email_cli.item) for one Graph message."""
     return {"id": msg["id"], "backend": "outlook", "account": account, "mailbox": mailbox, "ts": timestamp(msg.get("receivedDateTime")),
             "from": address(msg.get("from")), "to": addresses(msg.get("toRecipients")), "subject": msg.get("subject") or "",
-            "snippet": (msg.get("bodyPreview") or "").strip(), "unread": not msg.get("isRead", True)}
+            "snippet": " ".join((msg.get("bodyPreview") or "").split()), "unread": not msg.get("isRead", True)}
 
 
 def items(graph: Graph, account: str, mailbox: str | None, limit: int, since: dt.datetime | None = None, query: str | None = None) -> list[dict]:
@@ -390,7 +390,22 @@ def items(graph: Graph, account: str, mailbox: str | None, limit: int, since: dt
         params["$orderby"] = "receivedDateTime desc"
         if since:
             params["$filter"] = f"receivedDateTime ge {since.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}"
-    return [summary(m, account, mailbox or "") for m in graph.pages(base, params, limit)]
+    found = graph.pages(base, params, limit)
+    if query and found:
+        # $search answers with mutable REST ids whatever the Prefer header; listings give immutable ones.
+        ids = immutable_ids(graph, [m["id"] for m in found])
+        found = [{**m, "id": ids.get(m["id"], m["id"])} for m in found]
+    return [summary(m, account, mailbox or "") for m in found]
+
+
+def immutable_ids(graph: Graph, rest_ids: list[str]) -> dict[str, str]:
+    """REST id -> immutable id, so a message keeps one id whichever command found it."""
+    out: dict[str, str] = {}
+    for start in range(0, len(rest_ids), 1000):
+        answer = graph.call("POST", "/me/translateExchangeIds", body={
+            "inputIds": rest_ids[start:start + 1000], "sourceIdType": "restId", "targetIdType": "restImmutableEntryId"})
+        out.update({r["sourceId"]: r["targetId"] for r in answer.get("value", []) if r.get("targetId")})
+    return out
 
 
 def attachment_list(graph: Graph, msg_id: str) -> list[dict]:

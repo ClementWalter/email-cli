@@ -341,6 +341,16 @@ def test_search_sends_kql(account):
     assert account.calls("GET", "/v1.0/me/messages")[0]["query"]["$search"] == ['"from:ann hasattachments:true"']
 
 
+def test_search_results_carry_immutable_ids(account):
+    account.route("GET", "/v1.0/me/messages", {"value": [{**MESSAGE, "id": "rest-1"}]})
+    account.route("POST", "/v1.0/me/translateExchangeIds", {"value": [{"sourceId": "rest-1", "targetId": "AAkA-immutable"}]})
+    assert json.loads(run("search", "quote", "--json").output)[0]["id"] == "AAkA-immutable"
+
+
+def test_snippet_is_one_line():
+    assert outlook.summary({**MESSAGE, "bodyPreview": "Hello\r\n\r\nWorld"}, "hotmail")["snippet"] == "Hello World"
+
+
 def test_search_refuses_an_operator_outlook_lacks(account):
     assert "no equivalent" in run("search", "is:unread").output
 
